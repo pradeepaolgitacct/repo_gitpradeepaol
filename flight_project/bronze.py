@@ -145,6 +145,7 @@ def preflight(spark: SparkSession, catalog: str) -> None:
     checks = (
         (f"DESCRIBE SCHEMA {catalog}.{SCHEMA}", f"schema {catalog}.{SCHEMA}"),
         (f"DESCRIBE VOLUME {catalog}.{SCHEMA}.checkpoints", "checkpoints volume"),
+        (f"DESCRIBE VOLUME {catalog}.{SCHEMA}.schemas", "schemas volume")
     )
     for sql, what in checks:
         try:
@@ -175,16 +176,17 @@ def ingest(spark: SparkSession, ds: dict, catalog: str) -> None:
     reader = (
         spark.readStream.format("cloudFiles")
         .option("cloudFiles.format", ds["format"])
-        # explicit fixed schema -> no inference, stable raw-STRING bronze
-        .option("cloudFiles.schema", _schema_ddl(ds))
         # frozen schema: drift is captured in _rescue_data, never evolves the table
         .option("cloudFiles.schemaEvolutionMode", "none")
         .option("cloudFiles.rescuedDataColumn", RESCUE_COL)
+        # schema log in our own volume (samples volumes are read-only)
+        .option("cloudFiles.schemaLocation", f"/Volumes/{catalog}/{SCHEMA}/schemas/autoloader/{ds['entity']}")
     )
     if ds["reader_options"]:
         reader = reader.options(**ds["reader_options"])
 
-    df = reader.load(ds["source_path"])
+    # explicit fixed schema via .schema() -> no inference, stable raw-STRING bronze
+    df = reader.schema(_schema_ddl(ds)).load(ds["source_path"])
 
     # select order matches the table column order exactly
     out = df.select(
