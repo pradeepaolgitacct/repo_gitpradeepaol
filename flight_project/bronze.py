@@ -225,33 +225,79 @@ def validate(spark: SparkSession, ds: dict, catalog: str) -> dict:
         "rescued": row["rescued"] or 0,
         "files": row["source_files"] or 0,
     }
+def job_identity(spark: SparkSession) -> dict:
+    """Best-effort job/run identifiers: RuntimeContext first, Spark conf tags
+    as fallback. Empty strings when run interactively (e.g. in a notebook)."""
+    ident = {"pipeline_id": "", "run_id": ""}
+    try:
+        from databricks.sdk.runtime import RuntimeContext
+        rc = RuntimeContext()
+        try:
+            ident["pipeline_id"] = str(rc.job_id() or "")
+        except Exception:
+            pass
+        try:
+            ident["run_id"] = str(rc.job_run_id() or "")
+        except Exception:
+            pass
+    except Exception:
+        pass
+    if not ident["pipeline_id"]:
+        try:
+            ident["pipeline_id"] = spark.conf.get("spark.databricks.jobId", "")
+        except Exception:
+            pass
+    if not ident["run_id"]:
+        try:
+            ident["run_id"] = spark.conf.get("spark.databricks.jobRunId", "")
+        except Exception:
+            pass
+    return ident
+def count_source_rows(spark: SparkSession, ds: dict) -> int:
+    """Reconciliation: total rows in the SOURCE dataset. Full scan — enable
+    per dataset via 'reconcile_source' (heavy for airlines' 1.2B rows)."""
+    reader = spark.read.format(ds["format"])
+    if ds.get("reader_options"):
+        reader = reader.options(**ds["reader_options"])
+    return reader.load(ds["source_path"]).count()
+
 def ensure_audit_table(spark: SparkSession, catalog: str) -> None:
     """Append-only audit log: one row per entity per pipeline run."""
     spark.sql(
         f"CREATE TABLE IF NOT EXISTS {catalog}.dq_results.bronze_ingestion_log ("
         "run_ts TIMESTAMP, "
+        "pipeline_id STRING COMMENT 'job (workflow) id - joinable to system.lakeflow.job_run_timeline', "
+        "run_id STRING COMMENT 'job run id - unique per execution', "
         "catalog STRING, "
         "entity STRING, "
         "target_table STRING, "
-        "rows BIGINT, "
-        "rescued_rows BIGINT, "
-        "source_files BIGINT, "
+        "rows BIGINT COMMENT 'total rows currently in the bronze table (cumulative)', "
+        "rescued_rows BIGINT COMMENT 'rows carrying _rescue_data (schema drift, kept in table)', "
+        "source_files BIGINT COMMENT 'distinct source files ingested so far', "
+        "target_success_rows BIGINT COMMENT 'rows - rescued_rows', "
+        "source_total_rows BIGINT COMMENT 'source row count; NULL = not reconciled this run', "
         "status STRING"
         ") COMMENT 'Audit log of bronze ingestion validation metrics'"
     )
 
 
 def write_audit_row(spark: SparkSession, ds: dict, catalog: str, metrics: dict) -> None:
+    ident = job_identity(spark)
+    source_rows = count_source_rows(spark, ds) if ds.get("reconcile_source") else None
     entry = spark.createDataFrame(
         [(
-            datetime.now(timezone.utc), catalog, ds["entity"],
-            f"{catalog}.{SCHEMA}.{ds['table_name']}",
-            metrics["rows"], metrics["rescued"], metrics["files"], "SUCCESS",
+            datetime.now(timezone.utc), ident["pipeline_id"], ident["run_id"],
+            catalog, ds["entity"], f"{catalog}.{SCHEMA}.{ds['table_name']}",
+            metrics["rows"], metrics["rescued"],
+            metrics["rows"] - metrics["rescued"], source_rows, "SUCCESS",
         )],
-        schema=("run_ts TIMESTAMP, catalog STRING, entity STRING, target_table STRING, "
-                "rows BIGINT, rescued_rows BIGINT, source_files BIGINT, status STRING"),
+        schema=("run_ts TIMESTAMP, pipeline_id STRING, run_id STRING, catalog STRING, "
+                "entity STRING, target_table STRING, rows BIGINT, rescued_rows BIGINT, "
+                "source_files BIGINT, target_success_rows BIGINT, source_total_rows BIGINT, "
+                "status STRING"),
     )
     entry.write.mode("append").saveAsTable(f"{catalog}.dq_results.bronze_ingestion_log")
+
 
 def _schema_ddl(ds: dict) -> str:
     """'Name STRING, ...' DDL string for cloudFiles.schema."""
@@ -266,6 +312,7 @@ def main(catalog: str = DEFAULT_CATALOG, selected: list = None) -> None:
     spark = get_spark()
     preflight(spark, catalog)
     ensure_audit_table(spark, catalog)
+
     selected = set(selected) if selected else {ds["entity"] for ds in DATASETS}
     for ds in DATASETS:
         if ds["entity"] not in selected:
