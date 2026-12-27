@@ -204,14 +204,14 @@ def ingest(spark: SparkSession, ds: dict, catalog: str) -> None:
     query.awaitTermination()
 
 
-def validate(spark: SparkSession, ds: dict, catalog: str) -> None:
+def validate(spark: SparkSession, ds: dict, catalog: str) -> dict:
     """Post-ingest summary: row count, drifted (rescued) rows, distinct source files."""
     row = (
         spark.table(f"{catalog}.{SCHEMA}.{ds['table_name']}")
         .agg(
             F.count(F.lit(1)).alias("rows"),
             F.sum(F.when(F.col(RESCUE_COL).isNotNull(), 1).otherwise(0)).alias("rescued"),
-            F.countDistinct("_source_file").alias("source_files"),
+            F.countDistinct("_source_file").alias("source_files")
         )
         .collect()[0]
     )
@@ -220,6 +220,11 @@ def validate(spark: SparkSession, ds: dict, catalog: str) -> None:
         f"{row['rows']} rows, {row['rescued']} rescued rows (schema drift), "
         f"{row['source_files']} source files"
     )
+    return {
+        "rows": row["rows"] or 0,
+        "rescued": row["rescued"] or 0,
+        "files": row["source_files"] or 0,
+    }
 def ensure_audit_table(spark: SparkSession, catalog: str) -> None:
     """Append-only audit log: one row per entity per pipeline run."""
     spark.sql(
@@ -260,7 +265,7 @@ def _schema_ddl(ds: dict) -> str:
 def main(catalog: str = DEFAULT_CATALOG, selected: list = None) -> None:
     spark = get_spark()
     preflight(spark, catalog)
-
+    ensure_audit_table(spark, catalog)
     selected = set(selected) if selected else {ds["entity"] for ds in DATASETS}
     for ds in DATASETS:
         if ds["entity"] not in selected:
