@@ -24,7 +24,9 @@ resources:
       max_concurrent_runs: 1
 
       environments:
-        - environment_key: default   # serverless compute, base environment
+        - environment_key: default
+          spec:
+            environment_version: '2'
 
       tasks:
         # ------------------------------------------------------------------ #
@@ -42,8 +44,12 @@ resources:
           environment_key: default
           depends_on:
             - task_key: deploy_containers_ddl
-          python_file_task:
+          spark_python_task:
             python_file: ../bronze.py
             parameters:
               - "--catalog"
               - "${var.env_catalog}"
+              - "--pipeline-id"
+                - "{{job.id}}"
+                - "--run-id"
+                - "{{job.run_id}}"

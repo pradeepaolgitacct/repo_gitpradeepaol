@@ -227,33 +227,21 @@ def validate(spark: SparkSession, ds: dict, catalog: str) -> dict:
         "rescued": row["rescued"] or 0,
         "files": row["source_files"] or 0,
     }
-def job_identity(spark: SparkSession) -> dict:
-    """Best-effort job/run identifiers: RuntimeContext first, Spark conf tags
-    as fallback. Empty strings when run interactively (e.g. in a notebook)."""
-    ident = {"pipeline_id": "", "run_id": ""}
+def job_identity(spark: SparkSession, pipeline_id: str = "", run_id: str = "") -> dict:
+    """Job/run identifiers, preferring values passed by the job's task
+    parameters ({{job.id}} / {{job.run_id}}). Falls back to Spark conf tags
+    (classic job clusters only). Empty strings when run interactively."""
+    ident = {"pipeline_id": pipeline_id or "", "run_id": run_id or ""}
+    if ident["pipeline_id"] and ident["run_id"]:
+        return ident
     try:
-        from databricks.sdk.runtime import RuntimeContext
-        rc = RuntimeContext()
-        try:
-            ident["pipeline_id"] = str(rc.job_id() or "")
-        except Exception:
-            pass
-        try:
-            ident["run_id"] = str(rc.job_run_id() or "")
-        except Exception:
-            pass
+        ident["pipeline_id"] = ident["pipeline_id"] or spark.conf.get("spark.databricks.jobId", "")
     except Exception:
         pass
-    if not ident["pipeline_id"]:
-        try:
-            ident["pipeline_id"] = spark.conf.get("spark.databricks.jobId", "")
-        except Exception:
-            pass
-    if not ident["run_id"]:
-        try:
-            ident["run_id"] = spark.conf.get("spark.databricks.jobRunId", "")
-        except Exception:
-            pass
+    try:
+        ident["run_id"] = ident["run_id"] or spark.conf.get("spark.databricks.jobRunId", "")
+    except Exception:
+        pass
     return ident
 def count_source_rows(spark: SparkSession, ds: dict) -> int:
     """Reconciliation: total rows in the SOURCE dataset. Full scan — enable
@@ -283,8 +271,9 @@ def ensure_audit_table(spark: SparkSession, catalog: str) -> None:
     )
 
 
-def write_audit_row(spark: SparkSession, ds: dict, catalog: str, metrics: dict) -> None:
-    ident = job_identity(spark)
+def write_audit_row(spark: SparkSession, ds: dict, catalog: str, metrics: dict,
+                    pipeline_id: str = "", run_id: str = "") -> None:
+    ident = job_identity(spark, pipeline_id, run_id)
     source_rows = count_source_rows(spark, ds) if ds.get("reconcile_source") else None
     entry = spark.createDataFrame(
         [(
@@ -310,7 +299,8 @@ def _schema_ddl(ds: dict) -> str:
 # Driver
 # --------------------------------------------------------------------------- #
 
-def main(catalog: str = DEFAULT_CATALOG, selected: list = None) -> None:
+def main(catalog: str = DEFAULT_CATALOG, selected: list = None,
+         pipeline_id: str = "", run_id: str = "") -> None:
     spark = get_spark()
     preflight(spark, catalog)
     ensure_audit_table(spark, catalog)
@@ -322,7 +312,7 @@ def main(catalog: str = DEFAULT_CATALOG, selected: list = None) -> None:
         print(f"=== ingesting {ds['entity']} into {catalog}.{SCHEMA}.{ds['table_name']} ===")
         ensure_bronze_table(spark, ds, catalog)
         ingest(spark, ds, catalog)
-        write_audit_row(spark, ds, catalog, validate(spark, ds, catalog))
+        write_audit_row(spark, ds, catalog, validate(spark, ds, catalog), pipeline_id, run_id)
     print(f"Bronze pipeline finished (catalog: {catalog}).")
 
 
@@ -340,9 +330,19 @@ def _parse_args(argv: list) -> argparse.Namespace:
         nargs="*",
         help="optional subset of entities: airports departuredelays airlines",
     )
+    parser.add_argument(
+        "--pipeline-id",
+        default="",
+        help="job id, passed by the bundle via {{job.id}}",
+    )
+    parser.add_argument(
+        "--run-id",
+        default="",
+        help="job run id, passed by the bundle via {{job.run_id}}",
+    )
     return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
     args = _parse_args(sys.argv[1:])
-    main(args.catalog, args.entities or None)
+    main(args.catalog, args.entities or None, args.pipeline_id, args.run_id)
