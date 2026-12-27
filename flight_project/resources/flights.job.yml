@@ -1,0 +1,55 @@
+# Job resource: flights_bronze_pipeline_job
+#
+# Workflow / task names:
+#   Job (the workflow):    flights_bronze_pipeline_job
+#     - dev target deploys it as dev_<username>_flights_bronze_pipeline_job
+#     - prod target deploys it as flights_bronze_pipeline_job
+#
+#   Task 1: deploy_containers_ddl
+#     notebook task -> ddl.ipynb (idempotent: creates flight_dev + flight_prod
+#     catalogs, schemas, and volumes on first run; no-ops afterwards)
+#
+#   Task 2: ingest_bronze
+#     python file task -> bronze.py, runs ONLY after task 1 succeeds
+#     (depends_on), receives the target catalog via task parameters:
+#       dev  -> --catalog flight_dev
+#       prod -> --catalog flight_prod
+
+resources:
+  jobs:
+    flights_bronze_pipeline_job:
+      name: flights_bronze_pipeline_job
+      # one run at a time: the prod 2-hourly schedule must not overlap a
+      # still-running ingestion (Auto Loader checkpoints make runs incremental)
+      max_concurrent_runs: 1
+
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: '2'
+
+      tasks:
+        # ------------------------------------------------------------------ #
+        # Task 1: containers DDL (catalogs, schemas, volumes)
+        # ------------------------------------------------------------------ #
+        - task_key: deploy_containers_ddl
+          environment_key: default
+          notebook_task:
+            notebook_path: ../ddl.ipynb
+
+        # ------------------------------------------------------------------ #
+        # Task 2: bronze ingestion - depends on task 1
+        # ------------------------------------------------------------------ #
+        - task_key: ingest_bronze
+          environment_key: default
+          depends_on:
+            - task_key: deploy_containers_ddl
+          spark_python_task:
+            python_file: ../bronze.py
+            parameters:
+              - "--catalog"
+              - "${var.env_catalog}"
+              - "--pipeline-id"
+              - "{{job.id}}"
+              - "--run-id"
+              - "{{job.run_id}}"

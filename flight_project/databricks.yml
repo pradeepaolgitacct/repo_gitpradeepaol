@@ -1,0 +1,49 @@
+# ============================================================================ #
+# Flights DW - Declarative Automation Bundle (DAB), Sprint 1
+# ---------------------------------------------------------------------------- #
+# Bundle root: flight_project/ (inside the repo_gitpradeepaol Git folder)
+#
+# Resources (defined in resources/flights.job.yml):
+#   Job  flights_bronze_pipeline_job
+#     task 1: deploy_containers_ddl  (notebook ddl.ipynb - catalogs/schemas/volumes)
+#     task 2: ingest_bronze          (python file bronze.py - depends_on task 1)
+#
+# Targets:
+#   dev  - development mode, NO schedule (manual one-time runs: bundle run / Run-now)
+#   prod - production mode, scheduled every 2 hours (UTC)
+#
+# Environment isolation: each target binds its own catalog (flight_dev /
+# flight_prod) via the env_catalog variable; bronze.py receives it as
+# --catalog ${var.env_catalog} so the same code serves both environments.
+# ============================================================================ #
+
+bundle:
+  name: flights_dw
+
+include:
+  - resources/*.yml
+
+variables:
+  env_catalog:
+    description: Environment-isolated catalog for the target (flight_dev or flight_prod)
+    default: flight_dev
+
+targets:
+  dev:
+    default: true
+    mode: development
+    variables:
+      env_catalog: flight_dev
+
+  prod:
+    mode: production
+    variables:
+      env_catalog: flight_prod
+    resources:
+      jobs:
+        flights_bronze_pipeline_job:
+          # PROD: run every 2 hours, on even hours (change timezone_id if needed)
+          schedule:
+            quartz_cron_expression: "0 0 0/2 * * ?"
+            timezone_id: "UTC"
+          max_concurrent_runs: 1
