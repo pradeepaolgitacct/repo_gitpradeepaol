@@ -220,7 +220,33 @@ def validate(spark: SparkSession, ds: dict, catalog: str) -> None:
         f"{row['rows']} rows, {row['rescued']} rescued rows (schema drift), "
         f"{row['source_files']} source files"
     )
+def ensure_audit_table(spark: SparkSession, catalog: str) -> None:
+    """Append-only audit log: one row per entity per pipeline run."""
+    spark.sql(
+        f"CREATE TABLE IF NOT EXISTS {catalog}.dq_results.bronze_ingestion_log ("
+        "run_ts TIMESTAMP, "
+        "catalog STRING, "
+        "entity STRING, "
+        "target_table STRING, "
+        "rows BIGINT, "
+        "rescued_rows BIGINT, "
+        "source_files BIGINT, "
+        "status STRING"
+        ") COMMENT 'Audit log of bronze ingestion validation metrics'"
+    )
 
+
+def write_audit_row(spark: SparkSession, ds: dict, catalog: str, metrics: dict) -> None:
+    entry = spark.createDataFrame(
+        [(
+            datetime.now(timezone.utc), catalog, ds["entity"],
+            f"{catalog}.{SCHEMA}.{ds['table_name']}",
+            metrics["rows"], metrics["rescued"], metrics["files"], "SUCCESS",
+        )],
+        schema=("run_ts TIMESTAMP, catalog STRING, entity STRING, target_table STRING, "
+                "rows BIGINT, rescued_rows BIGINT, source_files BIGINT, status STRING"),
+    )
+    entry.write.mode("append").saveAsTable(f"{catalog}.dq_results.bronze_ingestion_log")
 
 def _schema_ddl(ds: dict) -> str:
     """'Name STRING, ...' DDL string for cloudFiles.schema."""
@@ -242,8 +268,7 @@ def main(catalog: str = DEFAULT_CATALOG, selected: list = None) -> None:
         print(f"=== ingesting {ds['entity']} into {catalog}.{SCHEMA}.{ds['table_name']} ===")
         ensure_bronze_table(spark, ds, catalog)
         ingest(spark, ds, catalog)
-        validate(spark, ds, catalog)
-
+        write_audit_row(spark, ds, catalog, validate(spark, ds, catalog))
     print(f"Bronze pipeline finished (catalog: {catalog}).")
 
 
