@@ -81,6 +81,7 @@ DATASETS = [
         "format": "csv",
         # header row present; tab-separated
         "reader_options": {"header": "true", "delimiter": "\t"},
+        "reconcile_source": True,
         "columns": [
             ("City", "STRING"),
             ("State", "STRING"),
@@ -96,6 +97,7 @@ DATASETS = [
         "format": "csv",
         # header row present: date,delay,distance,origin,destination
         "reader_options": {"header": "true"},
+        "reconcile_source": True,
         "columns": [
             ("date", "STRING"),  # MMDDHHMM, no year
             ("delay", "STRING"),
@@ -288,7 +290,7 @@ def write_audit_row(spark: SparkSession, ds: dict, catalog: str, metrics: dict) 
         [(
             datetime.now(timezone.utc), ident["pipeline_id"], ident["run_id"],
             catalog, ds["entity"], f"{catalog}.{SCHEMA}.{ds['table_name']}",
-            metrics["rows"], metrics["rescued"],
+            metrics["rows"], metrics["rescued"], metrics["files"],
             metrics["rows"] - metrics["rescued"], source_rows, "SUCCESS",
         )],
         schema=("run_ts TIMESTAMP, pipeline_id STRING, run_id STRING, catalog STRING, "
