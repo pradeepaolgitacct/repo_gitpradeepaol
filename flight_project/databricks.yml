@@ -37,6 +37,18 @@ targets:
 
   prod:
     mode: production
+    # run as the deploying user: no service principals in this workspace
+    # (future upgrade: account-console SP + UC grants on flight_prod)
+    run_as:
+      user_name: mailatpradeep_kumar@aol.com
+    # production deploys to ONE shared copy, not a user-scoped path
+    # (required by production mode: prevents accidental duplicate deploys)
+    workspace:
+      root_path: /Workspace/Production/.bundle/${bundle.name}
+    # prod-mode validation: the run_as user needs explicit CAN_MANAGE
+    permissions:
+      - user_name: mailatpradeep_kumar@aol.com
+        level: CAN_MANAGE
     variables:
       env_catalog: flight_prod
     resources:
