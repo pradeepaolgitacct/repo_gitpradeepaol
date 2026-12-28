@@ -58,4 +58,8 @@ targets:
           schedule:
             quartz_cron_expression: "0 0 0/2 * * ?"
             timezone_id: "UTC"
+            # PAUSED while sprint 2 (silver) is under development.
+            # Resume later by setting pause_status: UNPAUSED (or removing
+            # this line) and redeploying the prod target.
+            pause_status: PAUSED
           max_concurrent_runs: 1
